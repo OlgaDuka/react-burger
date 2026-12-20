@@ -23,5 +23,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/setupTests.ts'],
     css: true,
+    // Юнит-тесты лежат в src/**, а e2e (Playwright) — в e2e/**. Не даём Vitest
+    // подхватывать e2e-спеки, иначе он попытается выполнить их как юнит-тесты.
+    include: ['src/**/*.test.{ts,tsx}'],
   },
 })
