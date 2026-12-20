@@ -38,6 +38,9 @@ PostgreSQL запускается из npm-пакета `embedded-postgres`.
 
 **Демо-вход:** `leliduk@yandex.ru` / `burger123` (второй пользователь — `tester@burger.dev` / `burger123`).
 
+Полностью контейнерный запуск (без установки Node.js и PostgreSQL) описан в разделе
+[Docker](#docker).
+
 ### Отдельные команды
 
 ```bash
@@ -64,7 +67,67 @@ npm start           # только фронтенд (Vite, API должен бы
 | `npm run db:reset` | очистить базу и заполнить заново |
 | `npm run db:stats` | количество строк в таблицах |
 | `npm run typecheck:server` | проверка типов серверного кода |
+| `npm run docker:up` | собрать и запустить весь стек в Docker |
+| `npm run docker:down` | остановить контейнеры (данные БД сохраняются) |
+| `npm run docker:logs` | логи всех контейнеров |
+| `npm run docker:reset` | остановить стек и удалить том с данными БД |
 | `node scripts/smoke.mjs` | сквозная проверка живого API (REST + WebSocket) |
+
+## Docker
+
+Проект разворачивается тремя контейнерами — по одному на компонент:
+
+| Сервис | Что внутри | Порт на хосте | Роль |
+| --- | --- | --- | --- |
+| `web` | nginx + собранный `dist/` | `8080` | раздаёт React и проксирует `/api`, `/orders` на `api` |
+| `api` | Node.js, Express, WebSocket | `3001` (только localhost) | REST, Swagger UI, WS-каналы |
+| `db` | PostgreSQL 18 | не публикуется | данные в именованном томе `db-data` |
+
+```bash
+npm run docker:up        # docker compose up -d --build
+```
+
+После запуска:
+
+| Адрес | Что это |
+| --- | --- |
+| `http://localhost:8080` | приложение |
+| `http://localhost:8080/api/docs` | Swagger UI через nginx |
+| `http://localhost:3001/api/health` | API напрямую (для отладки) |
+
+Почему не один контейнер:
+
+- **данные переживают пересборку** — PostgreSQL пишет в том `db-data`, а не в слой образа;
+- **разные зоны ответственности** — статике нужен nginx, API — Node.js, базе — PostgreSQL;
+  один образ пришлось бы пересобирать целиком из-за правки в любом компоненте;
+- **независимые перезапуски и healthcheck** — `api` стартует только после готовности `db`,
+  `web` — после готовности `api`; упавший API не утягивает базу;
+- **сеть по умолчанию сегментирована**: `web` и `api` — в сети `frontend`, `api` и `db` —
+  в `backend`. База не видна ни из интернета, ни из контейнера с фронтендом, а внутри
+  сети сервисы обращаются друг к другу по именам (`db`, `api`), а не по IP.
+
+Особенности сборки:
+
+- фронтенд собирается с `VITE_API_URL=/`: браузер обращается к тому же хосту, что и
+  страница, а nginx проксирует запросы. Поэтому адрес сервера не вшит в образ и
+  работает на `localhost`, в локальной сети и за reverse proxy;
+- `Dockerfile.api` — multi-stage: TypeScript компилируется в `dist-server`, в финальный
+  образ ставятся только production-зависимости;
+- API сам применяет `server/db/schema.sql` и заливает демо-данные при первом старте;
+- публикация портов: `WEB_PORT=8090 API_PORT=3002 docker compose up -d` (в PowerShell
+  переменные задаются через `$env:WEB_PORT=...`). Учетные данные БД, `JWT_SECRET` и
+  прочие настройки compose берёт из `.env`.
+
+Полезные команды:
+
+```bash
+docker compose ps                     # статус и healthcheck
+docker compose logs -f api            # логи API
+docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'   # psql внутри контейнера
+npm run docker:down                   # остановить, данные сохранить
+npm run docker:reset                  # остановить и удалить том с данными
+```
+
 
 ## База данных
 
@@ -154,8 +217,13 @@ WebSocket-каналы в OpenAPI не описываются: они переч
 | `JWT_REFRESH_TTL_DAYS` | `30` | время жизни refresh-токена |
 | `CORS_ORIGIN` | `http://localhost:3000` | разрешённые источники (через запятую) |
 | `SEED_DEMO_DATA` | `true` | создавать демо-пользователей и заказы |
-| `VITE_API_URL` | `http://localhost:3001` | адрес API для фронтенда |
+| `WEB_PORT` | `8080` | порт фронтенда в Docker (nginx) |
+| `DOCKER_CORS_ORIGIN` | `http://localhost:8080,http://127.0.0.1:8080` | CORS для Docker; нужен только при запросах в обход nginx |
+| `VITE_API_URL` | `http://localhost:3001` | адрес API для фронтенда; `/` — тот же хост (Docker) |
 | `VITE_WS_URL` | вычисляется из `VITE_API_URL` | адрес WebSocket |
+
+В Docker-стеке `DATABASE_URL` не берётся из `.env`: compose собирает его из `PG_*`,
+подставляя имя сервиса `db` вместо `localhost`.
 
 ## Как вернуться на учебный API
 
@@ -174,6 +242,11 @@ $env:VITE_API_URL="https://norma.education-services.ru"; npm start
 ## Структура
 
 ```
+Dockerfile.api        образ бэкенда: tsc → dist-server, только prod-зависимости
+Dockerfile.web        образ фронтенда: Vite → nginx
+docker-compose.yml    три сервиса, две сети, том PostgreSQL
+nginx/
+  compose/default.conf  раздача SPA и проксирование /api + WebSocket
 index.html            точка входа Vite (шаблон + <script type="module">)
 vite.config.mts       dev-сервер, сборка в dist/, настройки Vitest
 src/
@@ -214,6 +287,24 @@ scripts/
 
 ## Деплой
 
+### Весь стек через docker compose
+
+На сервере достаточно Docker с compose:
+
+```bash
+git clone <repo> && cd react-burger
+# в .env задайте JWT_SECRET и надёжный PG_PASSWORD
+docker compose up -d --build
+```
+
+Приложение будет на `http://<server>:8080`. Чтобы отдавать его на 80-м порту, задайте
+`WEB_PORT=80` или поставьте перед контейнером reverse proxy с TLS. CORS обычно не нужен:
+фронтенд ходит через nginx; `DOCKER_CORS_ORIGIN` пригодится, только если публиковать API
+напрямую. Данные лежат в томе `react-burger_db-data` и переживают `docker compose down`;
+удаляются только через `docker compose down -v`.
+
+### Только фронтенд
+
 `Dockerfile-burger.pub` собирает только статику фронтенда в `dist/` и раздаёт её через
 nginx — адрес API передаётся при сборке как build-arg:
 
@@ -221,7 +312,7 @@ nginx — адрес API передаётся при сборке как build-a
 docker build -f Dockerfile-burger.pub --build-arg VITE_API_URL=https://api.example.com .
 ```
 
-API и PostgreSQL разворачиваются отдельно: серверу нужны `DATABASE_URL` и `JWT_SECRET`,
-команда запуска — `npm run api:start` (исходники исполняет `tsx`), схема и данные
-применяются при старте. Поэтому на сервере ставьте зависимости вместе с dev-частью:
-`npm ci` без `--omit=dev`.
+API и PostgreSQL в этом случае разворачиваются отдельно: серверу нужны `DATABASE_URL`
+и `JWT_SECRET`, команда запуска — `npm run api:start` (исходники исполняет `tsx`), схема
+и данные применяются при старте. Поэтому на сервере ставьте зависимости вместе с
+dev-частью: `npm ci` без `--omit=dev`.

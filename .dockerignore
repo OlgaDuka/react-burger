@@ -7,6 +7,7 @@ yarn-error.log*
 # Build output
 dist
 build
+dist-server
 
 # Tests
 coverage
@@ -27,7 +28,7 @@ test
 .gitignore
 
 # Docker
-Dockerfile
+Dockerfile*
 .dockerignore
 docker-compose*.yml
 
@@ -36,8 +37,14 @@ docker-compose*.yml
 .env.local
 .env.*.local
 
+# Local Postgres cluster (`npm run db`) и кэш TypeScript
+.pgdata
+*.tsbuildinfo
+
 # Misc
 *.md
+.gigacode
+note
 .DS_Store
 .prettierrc
 .eslintrc.js

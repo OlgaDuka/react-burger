@@ -1,0 +1,103 @@
+name: react-burger
+
+# Три сервиса = три контейнера:
+#   web  — nginx со статикой React, проксирует /api и /orders на api
+#   api  — Express + WebSocket, ходит в db по имени сервиса
+#   db   — PostgreSQL с данными в именованном томе
+#
+# Сети разделены: web видит только api, api видит web и db, db — только api.
+# Наружу смотрит только web (8080); api опубликован на localhost:3001 для отладки,
+# база доступна лишь внутри.
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: react-burger-db
+    environment:
+      POSTGRES_USER: ${PG_USER:-postgres}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-postgres}
+      POSTGRES_DB: ${PG_DATABASE:-react_burger}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - backend
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    container_name: react-burger-api
+    environment:
+      API_PORT: 3001
+      # Внутри compose база называется db, а не localhost.
+      DATABASE_URL: postgres://${PG_USER:-postgres}:${PG_PASSWORD:-postgres}@db:5432/${PG_DATABASE:-react_burger}
+      JWT_SECRET: ${JWT_SECRET:-react-burger-dev-secret}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-20m}
+      JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-30}
+      PASSWORD_RESET_TTL_MINUTES: ${PASSWORD_RESET_TTL_MINUTES:-15}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      # Фронтенд ходит через nginx, поэтому CORS нужен только для запросов
+      # к API с другого origin (например, если публиковать API напрямую).
+      CORS_ORIGIN: ${DOCKER_CORS_ORIGIN:-http://localhost:8080,http://127.0.0.1:8080}
+    ports:
+      # Наружу API не публикуем: браузер ходит через nginx. Порт оставлен
+      # только на localhost для отладки и Swagger UI.
+      - "127.0.0.1:${API_PORT:-3001}:3001"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    networks:
+      - backend
+      - frontend
+    init: true
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+      args:
+        # Относительный API: браузер обращается к тому же хосту, nginx проксирует.
+        VITE_API_URL: /
+    container_name: react-burger-web
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - frontend
+    restart: unless-stopped
+
+networks:
+  frontend:
+  backend:
+
+volumes:
+  db-data:
