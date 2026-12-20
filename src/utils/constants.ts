@@ -1,15 +1,19 @@
 // Адрес API можно переопределить переменными окружения Vite (файл .env в корне):
 //   VITE_API_URL=http://localhost:3001 — локальный сервер из `server/`
 //   VITE_API_URL=https://norma.education-services.ru — учебный API
+//   VITE_API_URL=/ — тот же хост, что и у страницы (nginx в Docker проксирует /api)
 const API_ORIGIN = (import.meta.env.VITE_API_URL || 'https://norma.education-services.ru').replace(
   /\/+$/,
   ''
 )
 
-const WS_ORIGIN = (import.meta.env.VITE_WS_URL || API_ORIGIN.replace(/^http/, 'ws')).replace(
-  /\/+$/,
-  ''
-)
+// WebSocket требует абсолютный адрес, поэтому для относительного API берём текущий хост.
+const WS_ORIGIN = (
+  import.meta.env.VITE_WS_URL ||
+  (API_ORIGIN.startsWith('http')
+    ? API_ORIGIN.replace(/^http/, 'ws')
+    : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${API_ORIGIN}`)
+).replace(/\/+$/, '')
 
 export const BASE_URL_GALAXY = `${API_ORIGIN}/api/`
 export const WS_URL_All = `${WS_ORIGIN}/orders/all`
