@@ -38,6 +38,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui --ui-host=127.0.0.1",
+    "test:e2e:report": "playwright show-report",
     "dev": "concurrently -k -n db,api,web -c blue,green,magenta \"npm:db\" \"npm:api\" \"npm:start\"",
     "db": "node scripts/db.mjs",
     "db:migrate": "tsx server/cli/db.ts migrate",
@@ -57,6 +60,7 @@
     "docker:reset": "docker compose down -v"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.2.0",
